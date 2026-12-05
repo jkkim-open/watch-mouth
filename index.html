@@ -495,13 +495,13 @@
     </div>
 
     <div class="alarm-banner" role="alert">
-      <strong>⚠️ 10초간 움직임이 없습니다!</strong>
-      <span>입술이나 얼굴을 움직이면 알람이 즉시 해제됩니다.</span>
+      <strong>🍚 밥먹어!</strong>
+      <span>10초간 움직임이 없습니다. 입이나 얼굴을 움직이면 멈춥니다.</span>
     </div>
 
     <div class="hud-bottom">
       <div class="timer-row">
-        <span class="timer-label">무움직임 경과 시간 (10초 시 알람)</span>
+        <span class="timer-label">무움직임 경과 시간 (10초 시 "밥먹어" 음성)</span>
         <span id="timerValue" class="timer-value">0.0s / 10.0s</span>
       </div>
       <div class="progress-track">
@@ -532,12 +532,12 @@
 
     <div class="btn-row">
       <button id="toggleBtn" class="btn-primary">카메라 연결 및 감시 시작</button>
-      <button id="soundTestBtn" class="btn-secondary" title="알람 소리 테스트">🔔 테스트</button>
+      <button id="soundTestBtn" class="btn-secondary" title="음성 메시지 테스트">🔊 테스트</button>
       <button id="meshBtn" class="btn-secondary active" title="랜드마크 표시 전환">랜드마크</button>
     </div>
 
     <p class="hint">
-      ※ 아이폰 측면 <strong>무음 모드(벨소리 스위치)</strong>가 켜져 있으면 알람 소리가 작거나 들리지 않을 수 있습니다. 시작 전 <strong>🔔 테스트</strong> 버튼으로 소리를 확인해 보세요.
+      ※ 아이폰 측면 <strong>무음 모드</strong> 해제 및 미디어 음량을 확인해 주세요. 시작 전 <strong>🔊 테스트</strong> 버튼으로 "밥먹어" 음성을 미리 들어볼 수 있습니다.
     </p>
   </section>
 
@@ -635,7 +635,28 @@
       statusPill.className = "status-pill" + (level ? ` ${level}` : "");
     }
 
-    // --- Web Audio API (iOS Safari compatible) ---
+    // --- Local Korean TTS Voice & Audio Unlock (iOS Safari compatible) ---
+    let koreanVoice = null;
+
+    function loadKoreanVoice() {
+      if (!("speechSynthesis" in window)) return;
+      const voices = window.speechSynthesis.getVoices() || [];
+      koreanVoice =
+        voices.find((v) => v.lang && v.lang.toLowerCase().startsWith("ko") && /yuna|유나/i.test(v.name)) ||
+        voices.find((v) => v.lang && v.lang.toLowerCase() === "ko-kr" && v.localService) ||
+        voices.find((v) => v.lang && v.lang.toLowerCase().startsWith("ko")) ||
+        null;
+    }
+
+    if ("speechSynthesis" in window) {
+      loadKoreanVoice();
+      if (window.speechSynthesis.addEventListener) {
+        window.speechSynthesis.addEventListener("voiceschanged", loadKoreanVoice);
+      } else {
+        window.speechSynthesis.onvoiceschanged = loadKoreanVoice;
+      }
+    }
+
     function unlockAudio() {
       try {
         if ("audioSession" in navigator && navigator.audioSession) {
@@ -663,48 +684,54 @@
       } catch (_) {}
     }
 
-    function playAlarmPulse() {
-      if (!audioCtx) return;
-      if (audioCtx.state === "suspended") {
-        audioCtx.resume().catch(() => {});
-      }
+    function unlockSpeech() {
+      if (!("speechSynthesis" in window)) return;
+      try {
+        loadKoreanVoice();
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(" ");
+        u.lang = "ko-KR";
+        if (koreanVoice) u.voice = koreanVoice;
+        u.volume = 0;
+        u.rate = 2;
+        window.speechSynthesis.speak(u);
+      } catch (_) {}
+    }
 
-      const now = audioCtx.currentTime;
-      const tones = [
-        { freq: 880, start: 0.0, dur: 0.18 },
-        { freq: 1174.66, start: 0.21, dur: 0.22 }
-      ];
+    function speakEatMessage(force = false) {
+      if (!("speechSynthesis" in window)) return;
+      try {
+        if (!koreanVoice) loadKoreanVoice();
+        if (window.speechSynthesis.paused) {
+          window.speechSynthesis.resume();
+        }
+        if (force) {
+          window.speechSynthesis.cancel();
+        } else if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+          return;
+        }
 
-      for (const tone of tones) {
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
+        const utter = new SpeechSynthesisUtterance("밥먹어");
+        utter.lang = "ko-KR";
+        if (koreanVoice) utter.voice = koreanVoice;
+        utter.rate = 1.0;
+        utter.pitch = 1.05;
+        utter.volume = 1.0;
+        window.speechSynthesis.speak(utter);
 
-        osc.type = "triangle";
-        osc.frequency.setValueAtTime(tone.freq, now + tone.start);
-
-        gain.gain.setValueAtTime(0.0001, now + tone.start);
-        gain.gain.exponentialRampToValueAtTime(0.45, now + tone.start + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + tone.start + tone.dur);
-
-        osc.connect(gain);
-        gain.connect(audioCtx.destination);
-
-        osc.start(now + tone.start);
-        osc.stop(now + tone.start + tone.dur + 0.02);
-      }
-
-      if (navigator.vibrate) {
-        navigator.vibrate([220, 120, 220]);
-      }
+        if (navigator.vibrate) {
+          navigator.vibrate([220, 120, 220]);
+        }
+      } catch (_) {}
     }
 
     function startAlarm() {
       if (alarmActive) return;
       alarmActive = true;
       document.body.classList.add("alarm-active");
-      setStatus("🔴 알람 발생!", "alarm");
-      playAlarmPulse();
-      alarmIntervalId = setInterval(playAlarmPulse, 620);
+      setStatus('🔴 "밥먹어" 음성 출력 중', "alarm");
+      speakEatMessage(true);
+      alarmIntervalId = setInterval(() => speakEatMessage(false), 2200);
     }
 
     function stopAlarm() {
@@ -714,6 +741,11 @@
       if (alarmIntervalId !== null) {
         clearInterval(alarmIntervalId);
         alarmIntervalId = null;
+      }
+      if ("speechSynthesis" in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch (_) {}
       }
       if (isRunning) {
         setStatus("🟢 움직임 감지됨", "ok");
@@ -997,6 +1029,7 @@
     async function startMonitoring() {
       clearError();
       unlockAudio();
+      unlockSpeech();
       toggleBtn.disabled = true;
       toggleBtn.textContent = "준비 중...";
 
@@ -1087,7 +1120,7 @@
 
     soundTestBtn.addEventListener("click", () => {
       unlockAudio();
-      playAlarmPulse();
+      speakEatMessage(true);
     });
 
     meshBtn.addEventListener("click", () => {
