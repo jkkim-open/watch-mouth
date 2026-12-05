@@ -1,0 +1,1105 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Watch Mouth" />
+  <meta name="theme-color" content="#0b0f19" />
+  <link rel="manifest" href="./manifest.json" />
+  <title>Watch Mouth — 로컬 얼굴·입술 움직임 감지기</title>
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --card: #131a2a;
+      --border: rgba(255, 255, 255, 0.09);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --ok: #10b981;
+      --cyan: #22d3ee;
+      --warn: #f59e0b;
+      --alarm: #ef4444;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Segoe UI", sans-serif;
+      min-height: 100dvh;
+      overscroll-behavior: none;
+    }
+
+    body {
+      display: flex;
+      flex-direction: column;
+      padding: calc(env(safe-area-inset-top) + 10px) 14px calc(env(safe-area-inset-bottom) + 14px);
+      gap: 10px;
+      max-width: 520px;
+      margin: 0 auto;
+      transition: background-color 0.2s ease;
+    }
+
+    body.alarm-active {
+      animation: bgPulse 0.65s infinite alternate;
+    }
+
+    @keyframes bgPulse {
+      from { background-color: #0b0f19; }
+      to { background-color: #3a0b12; }
+    }
+
+    /* Header */
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .title-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .title {
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin: 0;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .privacy-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      color: #6ee7b7;
+      background: rgba(16, 185, 129, 0.12);
+      border: 1px solid rgba(16, 185, 129, 0.28);
+      padding: 3px 8px;
+      border-radius: 999px;
+      width: fit-content;
+    }
+
+    .status-pill {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 6px 11px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.16);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    .status-pill.ok {
+      background: rgba(16, 185, 129, 0.16);
+      color: #34d399;
+      border-color: rgba(16, 185, 129, 0.4);
+    }
+
+    .status-pill.warn {
+      background: rgba(245, 158, 11, 0.18);
+      color: #fbbf24;
+      border-color: rgba(245, 158, 11, 0.45);
+    }
+
+    .status-pill.alarm {
+      background: rgba(239, 68, 68, 0.28);
+      color: #fca5a5;
+      border-color: rgba(239, 68, 68, 0.75);
+      animation: badgeBlink 0.5s infinite alternate;
+    }
+
+    @keyframes badgeBlink {
+      from { opacity: 1; }
+      to { opacity: 0.55; }
+    }
+
+    /* Camera Stage */
+    .stage {
+      position: relative;
+      width: 100%;
+      flex: 1 1 auto;
+      min-height: 300px;
+      max-height: 54dvh;
+      border-radius: 20px;
+      overflow: hidden;
+      background: #05080f;
+      border: 2px solid var(--border);
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    body.alarm-active .stage {
+      border-color: var(--alarm);
+      box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.35), 0 0 32px rgba(239, 68, 68, 0.5);
+    }
+
+    #video, #overlay {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scaleX(-1);
+      -webkit-transform: scaleX(-1);
+    }
+
+    #overlay {
+      pointer-events: none;
+    }
+
+    .stage-placeholder {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+      gap: 10px;
+      color: var(--muted);
+      background: radial-gradient(circle at 50% 40%, #162036, #070b13);
+    }
+
+    .stage-placeholder.hidden {
+      display: none;
+    }
+
+    .placeholder-icon {
+      font-size: 40px;
+    }
+
+    .placeholder-text {
+      font-size: 14px;
+      line-height: 1.5;
+      max-width: 260px;
+    }
+
+    /* Camera HUD */
+    .hud-top {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      right: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      pointer-events: none;
+      gap: 8px;
+    }
+
+    .hud-chip {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: rgba(11, 15, 25, 0.72);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #e2e8f0;
+    }
+
+    .hud-bottom {
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: 10px;
+      padding: 10px 12px;
+      border-radius: 14px;
+      background: rgba(11, 15, 25, 0.78);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .timer-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+    }
+
+    .timer-label {
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .timer-value {
+      font-size: 22px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.02em;
+      color: var(--ok);
+    }
+
+    .timer-value.warn { color: var(--warn); }
+    .timer-value.alarm { color: #f87171; }
+
+    .progress-track {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.12);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--ok), var(--cyan));
+      transition: width 0.08s linear, background-color 0.2s ease;
+    }
+
+    .progress-fill.warn { background: var(--warn); }
+    .progress-fill.alarm { background: var(--alarm); }
+
+    /* Alarm Banner Overlay */
+    .alarm-banner {
+      position: absolute;
+      top: 50%;
+      left: 14px;
+      right: 14px;
+      transform: translateY(-50%);
+      background: rgba(220, 38, 38, 0.94);
+      color: #fff;
+      border: 2px solid rgba(255, 255, 255, 0.7);
+      border-radius: 16px;
+      padding: 16px 14px;
+      text-align: center;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+      display: none;
+      flex-direction: column;
+      gap: 4px;
+      animation: bannerPulse 0.55s infinite alternate;
+    }
+
+    body.alarm-active .alarm-banner {
+      display: flex;
+    }
+
+    @keyframes bannerPulse {
+      from { transform: translateY(-50%) scale(1); }
+      to { transform: translateY(-50%) scale(1.03); }
+    }
+
+    .alarm-banner strong {
+      font-size: 18px;
+      letter-spacing: -0.01em;
+    }
+
+    .alarm-banner span {
+      font-size: 13px;
+      opacity: 0.95;
+    }
+
+    /* Controls Card */
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .meter-block {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .meter-header {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .meter-header strong {
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .meter-track {
+      position: relative;
+      width: 100%;
+      height: 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+
+    .meter-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #38bdf8, #34d399);
+      border-radius: 999px;
+      transition: width 0.06s linear;
+    }
+
+    .meter-threshold {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      background: #fbbf24;
+      box-shadow: 0 0 6px #fbbf24;
+      left: 35%;
+    }
+
+    .slider-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 13px;
+    }
+
+    .slider-row label {
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .slider-row input[type="range"] {
+      flex: 1;
+      accent-color: var(--cyan);
+      height: 24px;
+    }
+
+    .slider-val {
+      min-width: 34px;
+      text-align: right;
+      font-weight: 700;
+      color: var(--cyan);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .btn-row {
+      display: grid;
+      grid-template-columns: 1fr auto auto;
+      gap: 8px;
+    }
+
+    button {
+      appearance: none;
+      border: none;
+      border-radius: 13px;
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 700;
+      padding: 13px 14px;
+      cursor: pointer;
+      transition: transform 0.08s ease, opacity 0.15s ease, background-color 0.15s ease;
+    }
+
+    button:active {
+      transform: scale(0.97);
+    }
+
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #10b981, #06b6d4);
+      color: #041319;
+    }
+
+    .btn-primary.running {
+      background: rgba(239, 68, 68, 0.2);
+      color: #fca5a5;
+      border: 1px solid rgba(239, 68, 68, 0.45);
+    }
+
+    .btn-secondary {
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 13px 12px;
+      font-size: 13px;
+    }
+
+    .btn-secondary.active {
+      background: rgba(34, 211, 238, 0.16);
+      color: #67e8f9;
+      border-color: rgba(34, 211, 238, 0.4);
+    }
+
+    .hint {
+      font-size: 11.5px;
+      color: var(--muted);
+      line-height: 1.45;
+      margin: 0;
+    }
+
+    .error-box {
+      display: none;
+      font-size: 12.5px;
+      color: #fecaca;
+      background: rgba(239, 68, 68, 0.16);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      border-radius: 12px;
+      padding: 10px 12px;
+      line-height: 1.45;
+    }
+
+    .error-box.show {
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <header class="header">
+    <div class="title-wrap">
+      <h1 class="title">Watch Mouth</h1>
+      <div class="privacy-badge">🔒 100% 기기 내 로컬 처리 · 서버 전송 없음</div>
+    </div>
+    <div id="statusPill" class="status-pill">대기 중</div>
+  </header>
+
+  <main class="stage">
+    <video id="video" autoplay playsinline webkit-playsinline muted></video>
+    <canvas id="overlay"></canvas>
+
+    <div id="placeholder" class="stage-placeholder">
+      <div class="placeholder-icon">📷</div>
+      <div class="placeholder-text">
+        아래 <strong>감시 시작</strong> 버튼을 누르면 아이폰 전면 카메라로 얼굴·입술 움직임을 로컬에서 추적합니다.
+      </div>
+    </div>
+
+    <div class="hud-top">
+      <div id="faceBadge" class="hud-chip">얼굴 대기 중</div>
+      <div id="delegateBadge" class="hud-chip">로컬 AI 준비</div>
+    </div>
+
+    <div class="alarm-banner" role="alert">
+      <strong>⚠️ 10초간 움직임이 없습니다!</strong>
+      <span>입술이나 얼굴을 움직이면 알람이 즉시 해제됩니다.</span>
+    </div>
+
+    <div class="hud-bottom">
+      <div class="timer-row">
+        <span class="timer-label">무움직임 경과 시간 (10초 시 알람)</span>
+        <span id="timerValue" class="timer-value">0.0s / 10.0s</span>
+      </div>
+      <div class="progress-track">
+        <div id="progressFill" class="progress-fill"></div>
+      </div>
+    </div>
+  </main>
+
+  <div id="errorBox" class="error-box"></div>
+
+  <section class="card">
+    <div class="meter-block">
+      <div class="meter-header">
+        <span>실시간 입술·얼굴 움직임</span>
+        <strong id="motionText">0% (기준선 노란색)</strong>
+      </div>
+      <div class="meter-track">
+        <div id="meterFill" class="meter-fill"></div>
+        <div id="meterThreshold" class="meter-threshold"></div>
+      </div>
+    </div>
+
+    <div class="slider-row">
+      <label for="sensitivity">감지 민감도</label>
+      <input id="sensitivity" type="range" min="1" max="10" step="1" value="6" />
+      <span id="sensitivityVal" class="slider-val">6/10</span>
+    </div>
+
+    <div class="btn-row">
+      <button id="toggleBtn" class="btn-primary">카메라 연결 및 감시 시작</button>
+      <button id="soundTestBtn" class="btn-secondary" title="알람 소리 테스트">🔔 테스트</button>
+      <button id="meshBtn" class="btn-secondary active" title="랜드마크 표시 전환">랜드마크</button>
+    </div>
+
+    <p class="hint">
+      ※ 아이폰 측면 <strong>무음 모드(벨소리 스위치)</strong>가 켜져 있으면 알람 소리가 작거나 들리지 않을 수 있습니다. 시작 전 <strong>🔔 테스트</strong> 버튼으로 소리를 확인해 보세요.
+    </p>
+  </section>
+
+  <script type="module">
+    import {
+      FilesetResolver,
+      FaceLandmarker,
+      DrawingUtils
+    } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+    const ALARM_TIMEOUT_SEC = 10.0;
+    const HISTORY_WINDOW_MS = 260;
+    const METER_MAX_SCORE = 0.12;
+    const MOUTH_BLENDSHAPES = [
+      "jawOpen",
+      "mouthFunnel",
+      "mouthPucker",
+      "mouthSmileLeft",
+      "mouthSmileRight",
+      "mouthLeft",
+      "mouthRight",
+      "mouthLowerDownLeft",
+      "mouthUpperUpLeft"
+    ];
+    const KEY_LIP_INDICES = [13, 14, 0, 17, 61, 291];
+
+    // DOM references
+    const video = document.getElementById("video");
+    const canvas = document.getElementById("overlay");
+    const ctx = canvas.getContext("2d");
+    const placeholder = document.getElementById("placeholder");
+    const statusPill = document.getElementById("statusPill");
+    const faceBadge = document.getElementById("faceBadge");
+    const delegateBadge = document.getElementById("delegateBadge");
+    const timerValue = document.getElementById("timerValue");
+    const progressFill = document.getElementById("progressFill");
+    const meterFill = document.getElementById("meterFill");
+    const meterThreshold = document.getElementById("meterThreshold");
+    const motionText = document.getElementById("motionText");
+    const sensitivityInput = document.getElementById("sensitivity");
+    const sensitivityVal = document.getElementById("sensitivityVal");
+    const toggleBtn = document.getElementById("toggleBtn");
+    const soundTestBtn = document.getElementById("soundTestBtn");
+    const meshBtn = document.getElementById("meshBtn");
+    const errorBox = document.getElementById("errorBox");
+
+    // App state
+    let faceLandmarker = null;
+    let drawingUtils = null;
+    let stream = null;
+    let isRunning = false;
+    let showLandmarks = true;
+    let rafId = null;
+    let lastVideoTime = -1;
+    let lastDetectTs = 0;
+
+    // Motion tracking state
+    let smoothedFeatures = null;
+    let featureHistory = [];
+    let consecutiveMoveFrames = 0;
+    let lastMovementTime = performance.now();
+    let alarmActive = false;
+
+    // Audio & Wake Lock state
+    let audioCtx = null;
+    let alarmIntervalId = null;
+    let wakeLock = null;
+
+    function getThreshold() {
+      // Sensitivity 1 (least sensitive) -> 0.090, 6 (default) -> 0.035, 10 (most sensitive) -> 0.015
+      const s = Number(sensitivityInput.value);
+      const t = 0.095 - (s - 1) * (0.080 / 9);
+      return Math.max(0.015, Math.min(0.090, t));
+    }
+
+    function updateThresholdUI() {
+      const s = Number(sensitivityInput.value);
+      sensitivityVal.textContent = `${s}/10`;
+      const pct = Math.min(95, (getThreshold() / METER_MAX_SCORE) * 100);
+      meterThreshold.style.left = `${pct}%`;
+    }
+
+    function showError(msg) {
+      errorBox.textContent = msg;
+      errorBox.classList.add("show");
+    }
+
+    function clearError() {
+      errorBox.textContent = "";
+      errorBox.classList.remove("show");
+    }
+
+    function setStatus(text, level = "") {
+      statusPill.textContent = text;
+      statusPill.className = "status-pill" + (level ? ` ${level}` : "");
+    }
+
+    // --- Web Audio API (iOS Safari compatible) ---
+    function unlockAudio() {
+      try {
+        if ("audioSession" in navigator && navigator.audioSession) {
+          navigator.audioSession.type = "playback";
+        }
+      } catch (_) {}
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+
+      if (!audioCtx) {
+        audioCtx = new AudioCtx();
+      }
+      if (audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+
+      // Play silent 1-sample buffer to unlock iOS Safari audio hardware
+      try {
+        const buffer = audioCtx.createBuffer(1, 1, 22050);
+        const source = audioCtx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(audioCtx.destination);
+        source.start(0);
+      } catch (_) {}
+    }
+
+    function playAlarmPulse() {
+      if (!audioCtx) return;
+      if (audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+
+      const now = audioCtx.currentTime;
+      const tones = [
+        { freq: 880, start: 0.0, dur: 0.18 },
+        { freq: 1174.66, start: 0.21, dur: 0.22 }
+      ];
+
+      for (const tone of tones) {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(tone.freq, now + tone.start);
+
+        gain.gain.setValueAtTime(0.0001, now + tone.start);
+        gain.gain.exponentialRampToValueAtTime(0.45, now + tone.start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + tone.start + tone.dur);
+
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+
+        osc.start(now + tone.start);
+        osc.stop(now + tone.start + tone.dur + 0.02);
+      }
+
+      if (navigator.vibrate) {
+        navigator.vibrate([220, 120, 220]);
+      }
+    }
+
+    function startAlarm() {
+      if (alarmActive) return;
+      alarmActive = true;
+      document.body.classList.add("alarm-active");
+      setStatus("🔴 알람 발생!", "alarm");
+      playAlarmPulse();
+      alarmIntervalId = setInterval(playAlarmPulse, 620);
+    }
+
+    function stopAlarm() {
+      if (!alarmActive) return;
+      alarmActive = false;
+      document.body.classList.remove("alarm-active");
+      if (alarmIntervalId !== null) {
+        clearInterval(alarmIntervalId);
+        alarmIntervalId = null;
+      }
+      if (isRunning) {
+        setStatus("🟢 움직임 감지됨", "ok");
+      }
+    }
+
+    // --- Screen Wake Lock ---
+    async function requestWakeLock() {
+      try {
+        if ("wakeLock" in navigator) {
+          wakeLock = await navigator.wakeLock.request("screen");
+        }
+      } catch (_) {}
+    }
+
+    function releaseWakeLock() {
+      if (wakeLock) {
+        wakeLock.release().catch(() => {});
+        wakeLock = null;
+      }
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && isRunning) {
+        requestWakeLock();
+      }
+    });
+
+    // --- MediaPipe FaceLandmarker Initialization ---
+    async function initFaceLandmarker() {
+      if (faceLandmarker) return faceLandmarker;
+
+      setStatus("로컬 AI 로딩 중...", "warn");
+      delegateBadge.textContent = "모델 다운로드 중...";
+
+      const vision = await FilesetResolver.forVisionTasks(
+        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+      );
+
+      const modelAssetPath =
+        "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+
+      try {
+        faceLandmarker = await FaceLandmarker.createFromOptions(vision, {
+          baseOptions: { modelAssetPath, delegate: "GPU" },
+          runningMode: "VIDEO",
+          numFaces: 1,
+          outputFaceBlendshapes: true
+        });
+        delegateBadge.textContent = "로컬 GPU 추론";
+      } catch (_) {
+        faceLandmarker = await FaceLandmarker.createFromOptions(vision, {
+          baseOptions: { modelAssetPath, delegate: "CPU" },
+          runningMode: "VIDEO",
+          numFaces: 1,
+          outputFaceBlendshapes: true
+        });
+        delegateBadge.textContent = "로컬 CPU 추론";
+      }
+
+      drawingUtils = new DrawingUtils(ctx);
+      return faceLandmarker;
+    }
+
+    // --- Feature Extraction & Motion Scoring ---
+    function dist2D(a, b) {
+      return Math.hypot(a.x - b.x, a.y - b.y);
+    }
+
+    function extractFeatures(lm, blendshapeCategories) {
+      const eyeDist = dist2D(lm[33], lm[263]) || 0.1;
+      const lipOpen = dist2D(lm[13], lm[14]) / eyeDist;
+      const outerLipOpen = dist2D(lm[0], lm[17]) / eyeDist;
+      const mouthWidth = dist2D(lm[61], lm[291]) / eyeDist;
+      const noseX = lm[1].x / eyeDist;
+      const noseY = lm[1].y / eyeDist;
+      const chinOffsetY = (lm[152].y - lm[1].y) / eyeDist;
+
+      const blendMap = {};
+      if (blendshapeCategories) {
+        for (const cat of blendshapeCategories) {
+          if (MOUTH_BLENDSHAPES.includes(cat.categoryName)) {
+            blendMap[cat.categoryName] = cat.score;
+          }
+        }
+      }
+
+      return {
+        lipOpen,
+        outerLipOpen,
+        mouthWidth,
+        noseX,
+        noseY,
+        chinOffsetY,
+        blendMap
+      };
+    }
+
+    function smoothFeatureObj(prev, curr) {
+      if (!prev) return curr;
+      const a = 0.45;
+      const b = 0.55;
+      const blendMap = {};
+      for (const key of MOUTH_BLENDSHAPES) {
+        blendMap[key] = (prev.blendMap[key] || 0) * a + (curr.blendMap[key] || 0) * b;
+      }
+      return {
+        lipOpen: prev.lipOpen * a + curr.lipOpen * b,
+        outerLipOpen: prev.outerLipOpen * a + curr.outerLipOpen * b,
+        mouthWidth: prev.mouthWidth * a + curr.mouthWidth * b,
+        noseX: prev.noseX * a + curr.noseX * b,
+        noseY: prev.noseY * a + curr.noseY * b,
+        chinOffsetY: prev.chinOffsetY * a + curr.chinOffsetY * b,
+        blendMap
+      };
+    }
+
+    function computeDelta(f1, f2) {
+      const mouthGeom =
+        Math.abs(f1.lipOpen - f2.lipOpen) * 3.2 +
+        Math.abs(f1.outerLipOpen - f2.outerLipOpen) * 1.8 +
+        Math.abs(f1.mouthWidth - f2.mouthWidth) * 2.2;
+
+      let maxBlendDelta = 0;
+      for (const key of MOUTH_BLENDSHAPES) {
+        const d = Math.abs((f1.blendMap[key] || 0) - (f2.blendMap[key] || 0));
+        if (d > maxBlendDelta) maxBlendDelta = d;
+      }
+
+      const facePose =
+        Math.hypot(f1.noseX - f2.noseX, f1.noseY - f2.noseY) * 0.7 +
+        Math.abs(f1.chinOffsetY - f2.chinOffsetY) * 1.5;
+
+      return mouthGeom + maxBlendDelta * 1.2 + facePose;
+    }
+
+    function updateTimerUI(idleSec) {
+      const clamped = Math.min(ALARM_TIMEOUT_SEC, Math.max(0, idleSec));
+      const pct = (clamped / ALARM_TIMEOUT_SEC) * 100;
+      timerValue.textContent = `${idleSec.toFixed(1)}s / ${ALARM_TIMEOUT_SEC.toFixed(1)}s`;
+      progressFill.style.width = `${pct}%`;
+
+      if (idleSec >= ALARM_TIMEOUT_SEC) {
+        timerValue.className = "timer-value alarm";
+        progressFill.className = "progress-fill alarm";
+      } else if (idleSec >= 6.0) {
+        timerValue.className = "timer-value warn";
+        progressFill.className = "progress-fill warn";
+      } else {
+        timerValue.className = "timer-value";
+        progressFill.className = "progress-fill";
+      }
+    }
+
+    function updateMotionUI(score, threshold) {
+      const pct = Math.min(100, (score / METER_MAX_SCORE) * 100);
+      meterFill.style.width = `${pct}%`;
+      const ratioPct = Math.round((score / threshold) * 100);
+      motionText.textContent = `${Math.min(999, ratioPct)}% (기준 100%)`;
+    }
+
+    function drawLandmarks(lm, idleSec) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (!showLandmarks || !lm) return;
+
+      let lipColor = "#22d3ee";
+      if (idleSec >= ALARM_TIMEOUT_SEC) {
+        lipColor = "#ef4444";
+      } else if (idleSec >= 6.0) {
+        lipColor = "#f59e0b";
+      }
+
+      // Subtle face oval contour
+      drawingUtils.drawConnectors(lm, FaceLandmarker.FACE_LANDMARKS_FACE_OVAL, {
+        color: "rgba(148, 163, 184, 0.35)",
+        lineWidth: 1.5
+      });
+
+      // Prominent lip contour
+      drawingUtils.drawConnectors(lm, FaceLandmarker.FACE_LANDMARKS_LIPS, {
+        color: lipColor,
+        lineWidth: 2.5
+      });
+
+      // Key lip landmark points (inner/outer center & mouth corners)
+      ctx.fillStyle = lipColor;
+      for (const idx of KEY_LIP_INDICES) {
+        const pt = lm[idx];
+        if (!pt) continue;
+        ctx.beginPath();
+        ctx.arc(pt.x * canvas.width, pt.y * canvas.height, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // --- Main Frame Loop ---
+    function processFrame() {
+      if (!isRunning) return;
+
+      const now = performance.now();
+      let idleSec = (now - lastMovementTime) / 1000;
+
+      if (video.readyState >= 2 && video.videoWidth > 0 && video.currentTime !== lastVideoTime) {
+        lastVideoTime = video.currentTime;
+
+        if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+        }
+
+        const detectTs = Math.max(lastDetectTs + 1, now);
+        lastDetectTs = detectTs;
+
+        const result = faceLandmarker.detectForVideo(video, detectTs);
+        const landmarks = result.faceLandmarks && result.faceLandmarks[0];
+        const blendshapes = result.faceBlendshapes && result.faceBlendshapes[0]?.categories;
+
+        if (landmarks) {
+          const raw = extractFeatures(landmarks, blendshapes);
+          smoothedFeatures = smoothFeatureObj(smoothedFeatures, raw);
+          featureHistory.push({ ts: now, f: smoothedFeatures });
+
+          while (featureHistory.length > 0 && now - featureHistory[0].ts > HISTORY_WINDOW_MS) {
+            featureHistory.shift();
+          }
+
+          let maxDelta = 0;
+          for (const item of featureHistory) {
+            const d = computeDelta(smoothedFeatures, item.f);
+            if (d > maxDelta) maxDelta = d;
+          }
+
+          const threshold = getThreshold();
+          updateMotionUI(maxDelta, threshold);
+
+          if (maxDelta >= threshold) {
+            consecutiveMoveFrames += 1;
+          } else {
+            consecutiveMoveFrames = 0;
+          }
+
+          const isMoving = consecutiveMoveFrames >= 2 || maxDelta >= threshold * 1.6;
+
+          if (isMoving) {
+            lastMovementTime = now;
+            idleSec = 0;
+            faceBadge.textContent = "얼굴·입술 움직임 감지";
+            if (alarmActive) {
+              stopAlarm();
+            } else {
+              setStatus("🟢 정상 감지 중", "ok");
+            }
+          } else {
+            faceBadge.textContent = "얼굴 추적 중 (정지)";
+          }
+
+          drawLandmarks(landmarks, idleSec);
+        } else {
+          // No face detected: keep counting inactivity timer
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          smoothedFeatures = null;
+          featureHistory = [];
+          consecutiveMoveFrames = 0;
+          faceBadge.textContent = "얼굴 미감지 · 카운트 진행 중";
+          updateMotionUI(0, getThreshold());
+        }
+      }
+
+      updateTimerUI(idleSec);
+
+      if (idleSec >= ALARM_TIMEOUT_SEC) {
+        startAlarm();
+      } else if (idleSec >= 6.0 && !alarmActive) {
+        setStatus("🟡 움직임 없음 주의", "warn");
+      }
+
+      rafId = requestAnimationFrame(processFrame);
+    }
+
+    // --- Start / Stop Monitoring ---
+    async function startMonitoring() {
+      clearError();
+      unlockAudio();
+      toggleBtn.disabled = true;
+      toggleBtn.textContent = "준비 중...";
+
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error("이 브라우저는 카메라 접근을 지원하지 않습니다. 아이폰 Safari에서 HTTPS 주소로 열어주세요.");
+        }
+
+        await initFaceLandmarker();
+
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            facingMode: "user",
+            width: { ideal: 640 },
+            height: { ideal: 480 }
+          }
+        });
+
+        video.srcObject = stream;
+        await video.play();
+
+        placeholder.classList.add("hidden");
+        isRunning = true;
+        smoothedFeatures = null;
+        featureHistory = [];
+        consecutiveMoveFrames = 0;
+        lastVideoTime = -1;
+        lastMovementTime = performance.now();
+
+        await requestWakeLock();
+
+        toggleBtn.disabled = false;
+        toggleBtn.textContent = "감시 중지";
+        toggleBtn.classList.add("running");
+        setStatus("🟢 정상 감지 중", "ok");
+        faceBadge.textContent = "얼굴 탐색 중...";
+
+        rafId = requestAnimationFrame(processFrame);
+      } catch (err) {
+        stopMonitoring();
+        const msg =
+          err && err.name === "NotAllowedError"
+            ? "카메라 권한이 거부되었습니다. 아이폰 설정 > Safari > 카메라 권한을 허용한 뒤 다시 시도해 주세요."
+            : `시작할 수 없습니다: ${err?.message || err}`;
+        showError(msg);
+      }
+    }
+
+    function stopMonitoring() {
+      isRunning = false;
+      stopAlarm();
+      releaseWakeLock();
+
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+
+      if (stream) {
+        for (const track of stream.getTracks()) {
+          track.stop();
+        }
+        stream = null;
+      }
+
+      video.srcObject = null;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      placeholder.classList.remove("hidden");
+
+      toggleBtn.disabled = false;
+      toggleBtn.textContent = "카메라 연결 및 감시 시작";
+      toggleBtn.classList.remove("running");
+      setStatus("대기 중");
+      faceBadge.textContent = "얼굴 대기 중";
+      updateTimerUI(0);
+      updateMotionUI(0, getThreshold());
+    }
+
+    // Event bindings
+    toggleBtn.addEventListener("click", () => {
+      if (isRunning) {
+        stopMonitoring();
+      } else {
+        startMonitoring();
+      }
+    });
+
+    soundTestBtn.addEventListener("click", () => {
+      unlockAudio();
+      playAlarmPulse();
+    });
+
+    meshBtn.addEventListener("click", () => {
+      showLandmarks = !showLandmarks;
+      meshBtn.classList.toggle("active", showLandmarks);
+      if (!showLandmarks) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
+    });
+
+    sensitivityInput.addEventListener("input", updateThresholdUI);
+    updateThresholdUI();
+  </script>
+</body>
+</html>

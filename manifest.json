@@ -1,0 +1,10 @@
+{
+  "name": "Watch Mouth",
+  "short_name": "WatchMouth",
+  "description": "100% 기기 내 로컬 얼굴 및 입술 움직임 감시 웹앱",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0b0f19",
+  "theme_color": "#0b0f19",
+  "orientation": "portrait"
+}
