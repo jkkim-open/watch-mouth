@@ -485,18 +485,18 @@
     <div id="placeholder" class="stage-placeholder">
       <div class="placeholder-icon">📷</div>
       <div class="placeholder-text">
-        아래 <strong>감시 시작</strong> 버튼을 누르면 아이폰 전면 카메라로 얼굴·입술 움직임을 로컬에서 추적합니다.
+        아래 <strong>감시 시작</strong> 버튼을 누르면 아이폰 전면 카메라로 <strong>입술 움직임(씹기)</strong>만 로컬에서 추적합니다.
       </div>
     </div>
 
     <div class="hud-top">
-      <div id="faceBadge" class="hud-chip">얼굴 대기 중</div>
+      <div id="faceBadge" class="hud-chip">입술 대기 중</div>
       <div id="delegateBadge" class="hud-chip">로컬 AI 준비</div>
     </div>
 
     <div class="alarm-banner" role="alert">
       <strong>🍚 밥먹어!</strong>
-      <span>10초간 움직임이 없습니다. 입이나 얼굴을 움직이면 멈춥니다.</span>
+      <span>10초간 입술 움직임이 없습니다. 입술을 움직여야(먹어야) 멈춥니다.</span>
     </div>
 
     <div class="hud-bottom">
@@ -515,7 +515,7 @@
   <section class="card">
     <div class="meter-block">
       <div class="meter-header">
-        <span>실시간 입술·얼굴 움직임</span>
+        <span>실시간 입술·씹기 움직임 (얼굴 이동 무시)</span>
         <strong id="motionText">0% (기준선 노란색)</strong>
       </div>
       <div class="meter-track">
@@ -553,16 +553,31 @@
     const METER_MAX_SCORE = 0.12;
     const MOUTH_BLENDSHAPES = [
       "jawOpen",
+      "jawLeft",
+      "jawRight",
+      "jawForward",
+      "mouthClose",
       "mouthFunnel",
       "mouthPucker",
-      "mouthSmileLeft",
-      "mouthSmileRight",
       "mouthLeft",
       "mouthRight",
+      "mouthRollUpper",
+      "mouthRollLower",
+      "mouthShrugUpper",
+      "mouthShrugLower",
+      "mouthPressLeft",
+      "mouthPressRight",
       "mouthLowerDownLeft",
-      "mouthUpperUpLeft"
+      "mouthLowerDownRight",
+      "mouthUpperUpLeft",
+      "mouthUpperUpRight",
+      "mouthSmileLeft",
+      "mouthSmileRight",
+      "mouthStretchLeft",
+      "mouthStretchRight",
+      "cheekPuff"
     ];
-    const KEY_LIP_INDICES = [13, 14, 0, 17, 61, 291];
+    const KEY_LIP_INDICES = [13, 14, 82, 87, 312, 317, 0, 17, 61, 291];
 
     // DOM references
     const video = document.getElementById("video");
@@ -810,19 +825,36 @@
       return faceLandmarker;
     }
 
-    // --- Feature Extraction & Motion Scoring ---
-    function dist2D(a, b) {
-      return Math.hypot(a.x - b.x, a.y - b.y);
+    // --- Pose-Invariant Lip & Chewing Feature Extraction (Ignores Head Motion) ---
+    function distPx(a, b, w, h) {
+      return Math.hypot((a.x - b.x) * w, (a.y - b.y) * h);
     }
 
-    function extractFeatures(lm, blendshapeCategories) {
-      const eyeDist = dist2D(lm[33], lm[263]) || 0.1;
-      const lipOpen = dist2D(lm[13], lm[14]) / eyeDist;
-      const outerLipOpen = dist2D(lm[0], lm[17]) / eyeDist;
-      const mouthWidth = dist2D(lm[61], lm[291]) / eyeDist;
-      const noseX = lm[1].x / eyeDist;
-      const noseY = lm[1].y / eyeDist;
-      const chinOffsetY = (lm[152].y - lm[1].y) / eyeDist;
+    function extractFeatures(lm, blendshapeCategories, w, h) {
+      // Rigid upper-face references (unaffected by lip/jaw motion, cancel camera zoom & foreshortening)
+      const upperFaceLen = distPx(lm[168], lm[2], w, h) || 20;
+      const eyeSpan = distPx(lm[33], lm[263], w, h) || 40;
+
+      // 1. Inner lip opening (3 vertical pairs across inner lips) / rigid vertical ref
+      const innerLipOpen =
+        (distPx(lm[13], lm[14], w, h) +
+          distPx(lm[82], lm[87], w, h) +
+          distPx(lm[312], lm[317], w, h)) /
+        (3 * upperFaceLen);
+
+      // 2. Outer lip height (captures closed-mouth chewing compression/stretch)
+      const outerLipHeight = distPx(lm[0], lm[17], w, h) / upperFaceLen;
+
+      // 3. Mandible chewing relative to nose base (captures closed-mouth jaw chewing)
+      const jawChewRatio = distPx(lm[2], lm[152], w, h) / upperFaceLen;
+
+      // 4. Horizontal lip width normalized by horizontal eye span (cancels head yaw)
+      const lipWidthRatio = distPx(lm[61], lm[291], w, h) / eyeSpan;
+
+      // Rigid head anchor ONLY used to guard against head-swing jitter (never added to motion score)
+      const headX = lm[168].x;
+      const headY = lm[168].y;
+      const eyeSpanNorm = eyeSpan / (w || 640);
 
       const blendMap = {};
       if (blendshapeCategories) {
@@ -834,12 +866,13 @@
       }
 
       return {
-        lipOpen,
-        outerLipOpen,
-        mouthWidth,
-        noseX,
-        noseY,
-        chinOffsetY,
+        innerLipOpen,
+        outerLipHeight,
+        jawChewRatio,
+        lipWidthRatio,
+        headX,
+        headY,
+        eyeSpanNorm,
         blendMap
       };
     }
@@ -853,21 +886,24 @@
         blendMap[key] = (prev.blendMap[key] || 0) * a + (curr.blendMap[key] || 0) * b;
       }
       return {
-        lipOpen: prev.lipOpen * a + curr.lipOpen * b,
-        outerLipOpen: prev.outerLipOpen * a + curr.outerLipOpen * b,
-        mouthWidth: prev.mouthWidth * a + curr.mouthWidth * b,
-        noseX: prev.noseX * a + curr.noseX * b,
-        noseY: prev.noseY * a + curr.noseY * b,
-        chinOffsetY: prev.chinOffsetY * a + curr.chinOffsetY * b,
+        innerLipOpen: prev.innerLipOpen * a + curr.innerLipOpen * b,
+        outerLipHeight: prev.outerLipHeight * a + curr.outerLipHeight * b,
+        jawChewRatio: prev.jawChewRatio * a + curr.jawChewRatio * b,
+        lipWidthRatio: prev.lipWidthRatio * a + curr.lipWidthRatio * b,
+        headX: prev.headX * a + curr.headX * b,
+        headY: prev.headY * a + curr.headY * b,
+        eyeSpanNorm: prev.eyeSpanNorm * a + curr.eyeSpanNorm * b,
         blendMap
       };
     }
 
-    function computeDelta(f1, f2) {
-      const mouthGeom =
-        Math.abs(f1.lipOpen - f2.lipOpen) * 3.2 +
-        Math.abs(f1.outerLipOpen - f2.outerLipOpen) * 1.8 +
-        Math.abs(f1.mouthWidth - f2.mouthWidth) * 2.2;
+    function computeLipDelta(f1, f2, suppressJawForHeadShift) {
+      const jawWeight = suppressJawForHeadShift ? 0.15 : 0.85;
+      const lipGeomDelta =
+        Math.abs(f1.innerLipOpen - f2.innerLipOpen) * 3.8 +
+        Math.abs(f1.outerLipHeight - f2.outerLipHeight) * 1.8 +
+        Math.abs(f1.lipWidthRatio - f2.lipWidthRatio) * 2.0 +
+        Math.abs(f1.jawChewRatio - f2.jawChewRatio) * jawWeight;
 
       let maxBlendDelta = 0;
       for (const key of MOUTH_BLENDSHAPES) {
@@ -875,11 +911,7 @@
         if (d > maxBlendDelta) maxBlendDelta = d;
       }
 
-      const facePose =
-        Math.hypot(f1.noseX - f2.noseX, f1.noseY - f2.noseY) * 0.7 +
-        Math.abs(f1.chinOffsetY - f2.chinOffsetY) * 1.5;
-
-      return mouthGeom + maxBlendDelta * 1.2 + facePose;
+      return lipGeomDelta + maxBlendDelta * 0.95;
     }
 
     function updateTimerUI(idleSec) {
@@ -918,25 +950,19 @@
         lipColor = "#f59e0b";
       }
 
-      // Subtle face oval contour
-      drawingUtils.drawConnectors(lm, FaceLandmarker.FACE_LANDMARKS_FACE_OVAL, {
-        color: "rgba(148, 163, 184, 0.35)",
-        lineWidth: 1.5
-      });
-
-      // Prominent lip contour
+      // Lip-only contour tracking highlight
       drawingUtils.drawConnectors(lm, FaceLandmarker.FACE_LANDMARKS_LIPS, {
         color: lipColor,
-        lineWidth: 2.5
+        lineWidth: 2.6
       });
 
-      // Key lip landmark points (inner/outer center & mouth corners)
+      // Key lip landmark points (inner/outer lips & mouth corners)
       ctx.fillStyle = lipColor;
       for (const idx of KEY_LIP_INDICES) {
         const pt = lm[idx];
         if (!pt) continue;
         ctx.beginPath();
-        ctx.arc(pt.x * canvas.width, pt.y * canvas.height, 3.6, 0, Math.PI * 2);
+        ctx.arc(pt.x * canvas.width, pt.y * canvas.height, 3.2, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -964,7 +990,7 @@
         const blendshapes = result.faceBlendshapes && result.faceBlendshapes[0]?.categories;
 
         if (landmarks) {
-          const raw = extractFeatures(landmarks, blendshapes);
+          const raw = extractFeatures(landmarks, blendshapes, canvas.width, canvas.height);
           smoothedFeatures = smoothFeatureObj(smoothedFeatures, raw);
           featureHistory.push({ ts: now, f: smoothedFeatures });
 
@@ -972,34 +998,46 @@
             featureHistory.shift();
           }
 
+          // Measure rigid head movement to guard against head-turn/nod tracking jitter
+          const oldest = featureHistory[0]?.f || smoothedFeatures;
+          const headShift =
+            Math.hypot(smoothedFeatures.headX - oldest.headX, smoothedFeatures.headY - oldest.headY) /
+            (smoothedFeatures.eyeSpanNorm || 0.2);
+          const suppressJawForHeadShift = headShift > 0.08;
+
           let maxDelta = 0;
           for (const item of featureHistory) {
-            const d = computeDelta(smoothedFeatures, item.f);
+            const d = computeLipDelta(smoothedFeatures, item.f, suppressJawForHeadShift);
             if (d > maxDelta) maxDelta = d;
           }
 
-          const threshold = getThreshold();
-          updateMotionUI(maxDelta, threshold);
+          const baseThreshold = getThreshold();
+          const effectiveThreshold =
+            baseThreshold * (1 + Math.min(1.5, Math.max(0, headShift - 0.04) * 3.5));
 
-          if (maxDelta >= threshold) {
+          updateMotionUI(maxDelta, effectiveThreshold);
+
+          if (maxDelta >= effectiveThreshold) {
             consecutiveMoveFrames += 1;
           } else {
             consecutiveMoveFrames = 0;
           }
 
-          const isMoving = consecutiveMoveFrames >= 2 || maxDelta >= threshold * 1.6;
+          const isMoving =
+            consecutiveMoveFrames >= 3 ||
+            (consecutiveMoveFrames >= 2 && maxDelta >= effectiveThreshold * 1.6);
 
           if (isMoving) {
             lastMovementTime = now;
             idleSec = 0;
-            faceBadge.textContent = "얼굴·입술 움직임 감지";
+            faceBadge.textContent = "입술 움직임 감지 (식사 중)";
             if (alarmActive) {
               stopAlarm();
             } else {
-              setStatus("🟢 정상 감지 중", "ok");
+              setStatus("🟢 입술 움직임 감지 중", "ok");
             }
           } else {
-            faceBadge.textContent = "얼굴 추적 중 (정지)";
+            faceBadge.textContent = "입술 정지 · 카운트 중";
           }
 
           drawLandmarks(landmarks, idleSec);
@@ -1009,7 +1047,7 @@
           smoothedFeatures = null;
           featureHistory = [];
           consecutiveMoveFrames = 0;
-          faceBadge.textContent = "얼굴 미감지 · 카운트 진행 중";
+          faceBadge.textContent = "입술 미감지 · 카운트 중";
           updateMotionUI(0, getThreshold());
         }
       }
@@ -1019,7 +1057,7 @@
       if (idleSec >= ALARM_TIMEOUT_SEC) {
         startAlarm();
       } else if (idleSec >= 6.0 && !alarmActive) {
-        setStatus("🟡 움직임 없음 주의", "warn");
+        setStatus("🟡 입술 정지 주의", "warn");
       }
 
       rafId = requestAnimationFrame(processFrame);
